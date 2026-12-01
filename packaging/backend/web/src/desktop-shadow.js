@@ -59,6 +59,7 @@ export function createDesktopShadow(renderer, scene) {
 
   update();
   return {
+    ground,
     resize(value) { height = value; update(); },
     apply(value) { settings = value; update(); },
   };

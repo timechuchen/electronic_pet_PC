@@ -1,6 +1,7 @@
 """Pure Python action timeline. Angles are radians in the VRM normalized rig."""
 import math
 import random
+import re
 import threading
 import time
 
@@ -8,6 +9,7 @@ from .presets import DEFAULT_PRESET
 from .music import MusicGate
 from .tracking import PoseRelay
 from .actions import JUMP, sample_action
+from .care import CARE_ACTIONS, Care
 from . import choreography
 
 
@@ -36,7 +38,7 @@ def envelope(t, duration, fade=0.35):
 class Controller:
     """One local character; facial actions can be layered on body actions."""
 
-    def __init__(self, clock=time.monotonic):
+    def __init__(self, clock=time.monotonic, care=None):
         self.profile = dict(DEFAULT_PRESET)
         self.music = MusicGate(clock)
         self.tracking = PoseRelay(clock)
@@ -46,6 +48,7 @@ class Controller:
         self.automatic_origin = 0.0
         self.lock = threading.RLock()
         self.clock = clock
+        self.care = care if care is not None else Care()
         self.last_tick = clock()
         self.elapsed = 0.0
         self.speed = 1.0
@@ -114,7 +117,7 @@ class Controller:
                 continue
             action["time"] += dt
             if action["time"] >= action["duration"]:
-                if self.loop and action.get('source') != 'ai':
+                if self.loop and action.get('source') not in ('ai', 'care'):
                     action["time"] %= action["duration"]
                 else:
                     self.channels[channel] = None
@@ -172,6 +175,31 @@ class Controller:
                 self.automatic_after = self.elapsed + 2.0
             return self.snapshot()
 
+    def care_command(self, data):
+        kind = data.get('type')
+        with self.lock:
+            if kind == 'presence':
+                client = data.get('client')
+                if not isinstance(client, str) or not re.fullmatch(r'[a-f0-9-]{36}', client):
+                    raise ValueError('陪伴计时标识无效')
+                self.care.presence(client, self.clock())
+            elif isinstance(kind, str) and kind in CARE_ACTIONS:
+                accepted = self.care.interact(kind)
+                if accepted:
+                    self.interaction_revision += 1
+                self._tick()
+                if accepted and not self.paused and not self.tracking.snapshot():
+                    label, duration = CARE_ACTIONS[kind]
+                    self.serial += 1
+                    self.channels = {
+                        'body': {'name': kind, 'time': 0.0, 'duration': duration,
+                                 'id': self.serial, 'label': label, 'source': 'care'},
+                        'face': None,
+                    }
+            else:
+                raise ValueError('未知照料互动')
+            return self.care.snapshot()
+
     def ai_reaction(self, data):
         """Short, one-shot reactions never override a newer user interaction."""
         action, expression, revision = data.get('action'), data.get('expression'), data.get('revision')
@@ -179,7 +207,9 @@ class Controller:
             raise ValueError('AI 动作格式无效')
         with self.lock:
             self._tick()
-            if revision != self.interaction_revision or self.paused or self.tracking.snapshot():
+            body = self.channels['body']
+            if revision != self.interaction_revision or self.paused or self.tracking.snapshot() or (
+                    body and body.get('source') == 'care'):
                 return {'applied': False}
             applied = False
             for name, channel, empty in ((action, 'body', 'none'), (expression, 'face', 'neutral')):
@@ -210,7 +240,8 @@ class Controller:
                 "spine": [0.015 * breath, 0.0, 0.0],
                 "head": [0.0, 0.025 * breath, 0.0],
             }
-            face = {"blink": 0.0, "blinkLeft": 0.0, "happy": .35 if self.profile["expression"] == "smile" else 0.0}
+            face = {"blink": 0.0, "blinkLeft": 0.0, "aa": 0.0,
+                    "happy": .35 if self.profile["expression"] == "smile" else 0.0}
             bt = t - self.auto_blink_start
             if self.auto_blink and 0 <= bt <= 0.32:
                 face["blink"] = math.sin(math.pi * bt / 0.32) ** 2
@@ -252,6 +283,8 @@ class Controller:
                     bones["head"][0] = 0.24 * math.sin(at * 7.5) * blend
                 elif body["name"] == "shake":
                     bones["head"][1] = 0.32 * math.sin(at * 8) * blend
+                elif body.get('source') == 'care':
+                    self._care_pose(body['name'], at, duration, bones, face)
                 elif body["name"] == "grace":
                     bones.update(choreography.sample(at))
                     if body.get("source") or self.loop:
@@ -282,4 +315,32 @@ class Controller:
                 "face": dict(facial) if facial else None,
                 "speed": self.speed, "loop": self.loop, "paused": self.paused,
                 "auto_blink": self.auto_blink, "idle_motion": self.idle_motion,
+                "care": self.care.snapshot(),
             }
+
+    @staticmethod
+    def _care_pose(kind, at, duration, bones, face):
+        blend = envelope(at, duration, .45)
+        smile = blend
+        if kind in ('feed', 'water'):
+            # Bring the hand toward the face, then lower it before returning to idle.
+            lift = smooth(at / .65) * smooth((1.95 - at) / .55)
+            bones['rightUpperArm'] = [-.32 * lift, .20 * lift, -1.22 + 1.12 * lift]
+            bones['rightLowerArm'] = [-.15 * lift, .08, -.08 + 2.58 * lift]
+            bones['rightHand'] = [0, 0, (-.19 if kind == 'water' else .09) * lift]
+            if kind == 'feed':
+                bite = envelope(at - .60, 1.44, .24)
+                bones['head'][0] = .16 * lift + .06 * bite * math.sin(at * 13)
+                face['aa'] = bite * (.21 + .16 * math.cos((at - .69) * 15))
+                smile *= 1 - .72 * bite
+            else:
+                sip = envelope(at - .52, 1.38, .36)
+                bones['head'][0] = -.25 * sip + .13 * envelope(at - 1.68, .65, .29)
+                face['aa'] = .19 * sip
+                smile *= 1 - .8 * sip
+        else:
+            bones['head'][0] = .15 * blend
+            bones['head'][2] = -.23 * blend
+            bones['spine'][2] = .07 * blend
+            face['blink'] = max(face['blink'], .85 * envelope(at - .25, 1.3, .36))
+        face['happy'] = max(face['happy'], .82 * smile)

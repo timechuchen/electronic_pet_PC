@@ -1,0 +1,129 @@
+{
+  "version": "1.3.6",
+  "verifiedAt": "2026-12-01T16:09:27+08:00",
+  "checksums": [
+    {
+      "file": "Lanluo-Desktop-1.3.6-macOS-AppleSilicon.zip",
+      "bytes": 187462682,
+      "sha256": "db81ad9fa2322dc95484d6a826a2355720610d06c198bfd4602410a08adc35bf"
+    },
+    {
+      "file": "Lanluo-Desktop-1.3.6-Windows-x64.zip",
+      "bytes": 208467916,
+      "sha256": "7943d06399542a6a727bb44e760b78b53ab80127fbf704cf81c48b0721aba7c9"
+    }
+  ],
+  "validation": {
+    "nodeUnitTests": 23,
+    "pythonUnitTests": 33,
+    "distribution": {
+      "version": "1.3.6",
+      "platforms": {
+        "darwin-arm64": {
+          "version": "1.3.6",
+          "backendFilesMatched": 18,
+          "shellFilesMatched": 7,
+          "noUserData": true,
+          "asarFiles": 12
+        },
+        "win32-x64": {
+          "version": "1.3.6",
+          "backendFilesMatched": 18,
+          "shellFilesMatched": 7,
+          "noUserData": true,
+          "asarFiles": 12,
+          "metadata": {
+            "fileVersion": "1.3.6",
+            "productName": "兰洛桌宠",
+            "description": "Lanluo Desktop Pet"
+          }
+        }
+      }
+    },
+    "archiveComparison": {
+      "macOS": {
+        "file": 2161,
+        "link": 24
+      },
+      "Windows": {
+        "file": 190,
+        "link": 0
+      }
+    },
+    "macOS": {
+      "architecture": "arm64",
+      "signatureVerified": true,
+      "notarized": false,
+      "afterZipExtraction": {
+        "packaged": true,
+        "platform": "darwin",
+        "arch": "arm64",
+        "ready": true,
+        "dance": 4.4666666984558105,
+        "settingsInitiallyHidden": true,
+        "settingsOpened": true,
+        "petSurvivesSettingsClose": true,
+        "transparent": "#000000",
+        "pythonBundled": true,
+        "audioModel": {
+          "type": "result",
+          "score": 0.00390625,
+          "level": 0
+        }
+      },
+      "packagedInteraction": {
+        "wave": "wave",
+        "blink": "blink",
+        "audio": {
+          "scores": [
+            0.98046875,
+            0.984375,
+            0.98828125,
+            0.99609375,
+            0.94140625,
+            0.9921875
+          ],
+          "maximum": 0.99609375
+        },
+        "cameraModelFiles": [
+          {
+            "path": "/tracking/pose_landmarker_lite.task",
+            "status": 200
+          },
+          {
+            "path": "/tracking/face_landmarker.task",
+            "status": 200
+          }
+        ]
+      },
+      "careAndSettingsFromZipExtraction": true,
+      "chat": {
+        "providerMocked": true,
+        "keyStorageMocked": true,
+        "speechSynthesisMocked": true,
+        "checks": {
+          "connectionTest": true,
+          "replyAndAction": true,
+          "bubbleAndChatPlacement": true,
+          "emptyJsonRecoversAsText": true,
+          "longMessagePreview": true,
+          "errorPreservesDraft": true,
+          "cancelDropsLateReply": true,
+          "speechLifecycle": true,
+          "narrowLayout": true,
+          "nativeEndpointProtected": true,
+          "petCannotChangeKey": true,
+          "restartPersistence": true,
+          "clearHistory": true,
+          "removeKey": true
+        }
+      }
+    },
+    "Windows": {
+      "architecture": "x64",
+      "publisherSigned": false,
+      "runtimeTested": false
+    },
+    "boardHardwareTested": false
+  }
+}

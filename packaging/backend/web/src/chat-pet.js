@@ -7,7 +7,9 @@ let speechGeneration=0;
 function voiceStatus(status){bridge?.chat({type:'voice-status',status}).catch(()=>{});}
 function bubble(text,busy=false){
   const element=document.getElementById('ai-bubble');if(!element)return;
-  clearTimeout(bubbleTimer);element.textContent=text;element.hidden=!text;element.classList.toggle('waiting',busy);
+  clearTimeout(bubbleTimer);
+  element.querySelector('.pet-message-text').textContent=text;
+  element.hidden=!text;element.classList.toggle('waiting',busy);
   if(text&&!busy)bubbleTimer=setTimeout(()=>{if(!talking)element.hidden=true;},20000);
 }
 function stop(){
@@ -36,7 +38,19 @@ async function speak(text){
 export function speechMouth(now){return talking?.12+.22*Math.abs(Math.sin((now-speakingSince)*.014)):0;}
 export function initChatPet(){
   if(!bridge?.chat)return;
-  const el=document.createElement('button');el.id='ai-bubble';el.className='ai-bubble';el.hidden=true;el.title='打开聊天';el.onclick=()=>bridge.chat({type:'open'});document.body.append(el);
+  const el=document.createElement('button');
+  el.id='ai-bubble';el.className='ai-bubble';el.hidden=true;el.title='打开聊天';
+  const text=document.createElement('span');
+  text.className='pet-message-text';
+  el.append(text);
+  if(!boardMode){
+    const action=document.createElement('span');
+    action.className='pet-message-action';
+    action.textContent='打开聊天';
+    el.append(action);
+  }
+  el.onclick=()=>bridge.chat({type:'open'});
+  document.body.append(el);
   bridge.onSpeak(message=>{if(typeof message.boardTalking==='boolean'){talking=message.boardTalking;speakingSince=performance.now();if(!boardMode)voiceStatus(talking?'兰洛正在开发板上朗读…':'');return;}if(message.stop){stop();return;}if(message.text)speak(message.text);});
   bridge.onChat(state=>{
     if(state.pending?.kind==='chat'&&!state.completed){bubble('我在认真听，等我一下…',true);return;}

@@ -9,12 +9,18 @@ import { PoseRig, faceExpressions } from './pose-rig.js';
 import { initActionLibrary, updateActionLibrary } from './custom-actions.js';
 import {initChatPet, speechMouth} from './chat-pet.js';
 import { createDesktopShadow, initShadowControls, watchDesktopShadow } from './desktop-shadow.js';
+import { initRoamSetting, walkPose } from './desktop-roam.js';
+import { initCare } from './care.js';
+import { createDesktopHitSampler, installDesktopHitTargets } from './desktop-hit-test.js';
+import { initSettingsTabs } from './settings-tabs.js';
 
 const $ = id => document.getElementById(id);
 const boardMode=new URLSearchParams(location.search).get('board')==='1';
 if(boardMode)document.body.classList.add('board-mode');
 const desktopMode=new URLSearchParams(location.search).get('desktop')==='1';
 if(desktopMode){document.body.classList.add('desktop-mode');initDesktop();initChatPet();}
+const settingsMode=!desktopMode&&!boardMode;
+if(settingsMode){document.body.classList.add('settings-mode');initSettingsTabs();}
 document.getElementById('chat-open').addEventListener('click',()=>window.lanluoDesktop?.chat({type:'open'}));
 document.getElementById('chat-open').hidden=!window.lanluoDesktop?.chat;
 const icons = {
@@ -27,6 +33,10 @@ const icons = {
   music:'M9 18V5l12-3v14M9 18a3 3 0 1 1-3-3c1.7 0 3 1.3 3 3Zm12-2a3 3 0 1 1-3-3c1.7 0 3 1.3 3 3ZM9 9l12-3',
   jump:'M12 18V3m-5 5 5-5 5 5M4 17v4h16v-4',
   feather:'M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5zM16 8 2 22M17.5 15H9',
+  heart:'M20.8 4.9a5.2 5.2 0 0 0-7.4 0L12 6.3l-1.4-1.4a5.2 5.2 0 0 0-7.4 7.4L12 21l8.8-8.7a5.2 5.2 0 0 0 0-7.4Z',
+  snack:'M19.9 8.8a4.6 4.6 0 0 1-4.7-4.7A8.5 8.5 0 1 0 20 15.4a4.2 4.2 0 0 1-.1-6.6ZM8 9h.1m3.9 1.9h.1m3 4.8h.1M8.8 15h.1',
+  drop:'M12 2C8.4 7 5 10.7 5 15a7 7 0 1 0 14 0c0-4.3-3.4-8-7-13Zm-3 13a3 3 0 0 0 3 3',
+  pet:'M7 13V8a1.5 1.5 0 0 1 3 0v3-6a1.5 1.5 0 0 1 3 0v6-4a1.5 1.5 0 0 1 3 0v4-2a1.5 1.5 0 0 1 3 0v5a7 7 0 0 1-13 3l-2.4-3.7a1.6 1.6 0 0 1 2.5-1.9L7 13Z',
   pause:'M8 5v14m8-14v14', reset:'M3 9a9 9 0 1 1 1 9M3 3v6h6',
 };
 document.querySelectorAll('[data-icon]').forEach(el => {
@@ -35,7 +45,13 @@ document.querySelectorAll('[data-icon]').forEach(el => {
 const names = {wave:'挥手',blink:'眨眼',wink:'单眼眨眼',smile:'微笑',nod:'点头',shake:'摇头',dance:'街舞',jump:'跳跃',grace:'轻舞'};
 const messages = {wave:'嗨！今天过得怎么样？',blink:'眨眨眼，把疲惫都赶走。',wink:'这是只属于我们的小默契。',smile:'见到你，就有好心情。',nod:'嗯嗯，我在认真听呢。',shake:'唔，让我再想一想。',dance:'跟着节奏，一起放松一下吧！',grace:'这支舞，只为你一个人跳。'};
 let config, state, vrm, danceSamplers, danceClip, renderer, scene, camera, controls;
-let desktopShadow;
+let desktopShadow, characterRoot, hipsRest;
+let roamFrame, lastRoamIdle, lastRoamCanStart;
+const desktopBridge=desktopMode&&!boardMode?window.lanluoDesktop:null;
+const reportModelBounds=desktopBridge?.reportHitRegions?installDesktopHitTargets(desktopBridge):null;
+let desktopHit, syncDesktopViewport;
+const roamBubble=desktopBridge?$('ai-bubble'):null;
+desktopBridge?.onRoamFrame(frame=>{roamFrame=frame;});
 let ready = false, connected = false, danceError = false, toastTimer, speechTimer, height=1.6;
 let events, lastFrame = performance.now(), capture, poseRig;
 let characterBaseY=0, loadedModelId=null, requestedModelId=null, modelSequence=0;
@@ -79,8 +95,25 @@ const trackingSource=crypto.randomUUID();let relaySequence=0,relayAt=0,relayInFl
 function relayPose(active,bones={},expressions={}){if(!config)return;fetch('/api/tracking',{method:'POST',headers:{'Content-Type':'application/json','X-Pet-Token':config.token},body:JSON.stringify({source:trackingSource,sequence:++relaySequence,active,bones,expressions}),keepalive:!active}).catch(()=>{}).finally(()=>{relayInFlight=false;});}
 const trackingBusy=()=>capture && ['loading','active'].includes(capture.phase);
 const targets = new Map(), expressionValues = {}, euler = new THREE.Euler();
+const walkRotation = new THREE.Quaternion();
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 function toast(message) { $('toast').textContent=message; $('toast').hidden=false; clearTimeout(toastTimer); toastTimer=setTimeout(()=>$('toast').hidden=true,5000); }
+function speak(message, duration=4200) {
+  $('speech').textContent=message;
+  clearTimeout(speechTimer);
+  speechTimer=setTimeout(()=>$('speech').textContent='我就在这里，随时陪你。',duration);
+}
+const care=boardMode?null:initCare({
+  desktop:desktopMode,
+  nativePresence:desktopBridge?.carePresence,
+  request:async payload=>{
+    const response=await fetch('/api/care',{method:'POST',headers:{'Content-Type':'application/json','X-Pet-Token':config.token},
+      body:JSON.stringify(payload)});
+    if(!response.ok)throw new Error('照料未完成');
+    return response.json();
+  },
+  onSpeech:speak,
+});
 function refreshEnabled() {
   document.querySelectorAll('[data-action]').forEach(b => b.disabled = trackingBusy() || !ready || !connected || (b.dataset.action === 'dance' && (!danceClip || danceError)) || fbxErrors.has(b.dataset.action) || (b.closest('#asset-library')?.getAttribute('aria-busy')==='true'));
   $('pause').disabled=!ready || !connected || trackingBusy();
@@ -88,6 +121,7 @@ function refreshEnabled() {
   $('camera-toggle').disabled=!ready || !connected;
   $('camera-device').disabled=trackingBusy();
   for (const id of ['speed','loop','auto-blink','idle-motion']) $(id).disabled=!connected || trackingBusy();
+  care?.setAvailable(ready&&connected);
 }
 async function command(payload) {
   try {
@@ -103,13 +137,13 @@ async function trigger(name) {
   const payload={type:'action',name};
   if(name==='dance') payload.duration=danceClip.duration;
   if(await command(payload)) {
-    $('speech').textContent=name==='jump'?'跳一下，让好心情也升起来。':messages[name]||'看，我学会了一个新动作。'; clearTimeout(speechTimer);
-    speechTimer=setTimeout(()=>$('speech').textContent='我就在这里，随时陪你。',['dance','grace'].includes(name)?9000:4200);
+    speak(name==='jump'?'跳一下，让好心情也升起来。':messages[name]||'看，我学会了一个新动作。',['dance','grace'].includes(name)?9000:4200);
   }
 }
 function updateStatus() {
   if (!state) return;
   updateCompanion(state);
+  care?.update(state.care);
   updateActionLibrary(state);
   updateAssetLibrary(state);
   const actions=[state.body,state.face].filter(Boolean);
@@ -124,10 +158,16 @@ function updateStatus() {
   if (document.activeElement !== $('speed')) $('speed').value=state.speed;
   $('speed-value').textContent=`${Number(state.speed).toFixed(2).replace(/0$/,'')}×`;
 }
+function showConnection(label, disconnected) {
+  const indicator = $('connection');
+  if (indicator.textContent !== label) indicator.textContent = label;
+  indicator.classList.toggle('disconnected', disconnected);
+}
+const cameraFraming=aspect=>Math.max(1,.83/aspect);
 function cameraView(close=false) {
   if (!camera) return;
   const aspect=$('viewport').clientWidth/$('viewport').clientHeight;
-  const framing=Math.max(1,0.83/aspect);
+  const framing=cameraFraming(aspect);
   controls.target.set(0,height*(close?.80:.49),0);
   camera.position.set(0,height*(close?.84:.54),height*(close?.90:2.55)*framing);
   controls.update();
@@ -153,6 +193,8 @@ function createScene() {
   if(boardMode)window.boardJPEG=()=>{renderer.render(scene,camera);return renderer.domElement.toDataURL('image/jpeg',0.78).split(',')[1];};
   renderer.domElement.setAttribute('role','img');renderer.domElement.setAttribute('aria-label','兰洛的实时三维人物');
   scene=new THREE.Scene();
+  characterRoot=new THREE.Group();
+  scene.add(characterRoot);
   camera=new THREE.PerspectiveCamera(32,1,0.05,100);
   controls=new OrbitControls(camera,renderer.domElement);
   controls.enableDamping=true;controls.dampingFactor=.08;controls.enablePan=false;
@@ -163,11 +205,26 @@ function createScene() {
     desktopShadow=createDesktopShadow(renderer,scene);
     watchDesktopShadow(window.lanluoDesktop,desktopShadow.apply)?.catch(console.error);
   }
-  const resize=new ResizeObserver(()=>{
+  if(desktopBridge?.reportHitMask)desktopHit=createDesktopHitSampler(renderer,desktopBridge,reportModelBounds);
+  let size;
+  const syncViewport=()=>{
     const w=host.clientWidth,h=host.clientHeight;
-    renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();
-  });resize.observe(host);
-  renderer.domElement.addEventListener('webglcontextlost',event=>{event.preventDefault();ready=false;refreshEnabled();toast('图形上下文已中断，请刷新页面恢复。');});
+    const ratio=document.body.classList.contains('desktop-moving')?renderer.getPixelRatio():Math.min(window.devicePixelRatio,2);
+    if(!w||!h||(w===size?.w&&h===size.h&&ratio===size.ratio))return;
+    const aspect=w/h;
+    if((desktopBridge||settingsMode)&&size&&aspect!==camera.aspect){
+      // Reframe for narrow windows without resetting the user's orbit or zoom.
+      camera.position.sub(controls.target).multiplyScalar(cameraFraming(aspect)/cameraFraming(camera.aspect)).add(controls.target);
+    }
+    size={w,h,ratio};
+    renderer.setDrawingBufferSize(w,h,ratio);camera.aspect=aspect;camera.updateProjectionMatrix();
+  };
+  syncViewport();
+  const resize=new ResizeObserver(syncViewport);resize.observe(host);
+  if(desktopBridge)syncDesktopViewport=()=>{
+    if(!document.body.classList.contains('desktop-moving')&&renderer.getPixelRatio()!==Math.min(window.devicePixelRatio,2))syncViewport();
+  };
+  renderer.domElement.addEventListener('webglcontextlost',event=>{event.preventDefault();desktopHit?.stop();ready=false;refreshEnabled();toast('图形上下文已中断，请刷新页面恢复。');});
   cameraView();
 }
 async function loadCharacter(url=config.model,id=config.model_id) {
@@ -191,14 +248,15 @@ async function loadCharacter(url=config.model,id=config.model_id) {
   const size=bounds.getSize(new THREE.Vector3());
   if(!Number.isFinite(size.y)||size.y<.01||size.y>100){VRMUtils.deepDispose(next.scene);throw new Error('模型尺寸异常');}
   const nextRig=new PoseRig(next);
-  if(vrm){scene.remove(vrm.scene);VRMUtils.deepDispose(vrm.scene);}
+  if(vrm){characterRoot.remove(vrm.scene);VRMUtils.deepDispose(vrm.scene);}
   vrm=next;height=size.y;loadedModelId=id;
   // Place arbitrary exported origins on the floor and center the character.
   vrm.scene.position.x-=(bounds.min.x+bounds.max.x)/2;
   vrm.scene.position.z-=(bounds.min.z+bounds.max.z)/2;
   vrm.scene.position.y-=bounds.min.y;
   characterBaseY=vrm.scene.position.y;
-  scene.add(vrm.scene);
+  characterRoot.add(vrm.scene);
+  hipsRest=vrm.humanoid.getNormalizedBoneNode('hips')?.position.clone();
   desktopShadow?.resize(height);
   targets.clear();
   for(const key of Object.keys(expressionValues))delete expressionValues[key];
@@ -217,10 +275,34 @@ async function loadCharacter(url=config.model,id=config.model_id) {
   } catch(error) { if(sequence!==modelSequence)return;danceError=true;$('dance-detail').textContent='素材未加载';toast(`舞蹈素材未能加载：${error.message}`);refreshEnabled(); }
 }
 const smooth=x=>{x=THREE.MathUtils.clamp(x,0,1);return x*x*(3-2*x);};
+function updateRoam(dt) {
+  if (!desktopBridge) return null;
+  const body=state?.body;
+  const idle=!!(ready&&connected&&state&&!state.paused&&!state.tracking&&!state.music?.active&&
+    !state.face&&(!body||body.source==='idle')&&roamBubble?.hidden&&!care?.isEngaged());
+  // Let full-body idle presets finish a beat before handing their pose to the walk.
+  const canStart=idle&&(!body||(Math.abs(state.root_y)<0.015&&
+    (body.time<=0.32||body.duration-body.time<=0.32)));
+  if (idle!==lastRoamIdle||canStart!==lastRoamCanStart) {
+    desktopBridge.reportRoamIdle({idle,canStart});
+    lastRoamIdle=idle;lastRoamCanStart=canStart;
+  }
+  const walk=idle?roamFrame:null;
+  if (walk||characterRoot.rotation.y) {
+    const heading=walk?walk.heading+Math.atan2(camera.position.x-controls.target.x,camera.position.z-controls.target.z):0;
+    const angle=heading-characterRoot.rotation.y;
+    const turn=Math.atan2(Math.sin(angle),Math.cos(angle));
+    characterRoot.rotation.y=!walk&&Math.abs(turn)<0.001?0:
+      characterRoot.rotation.y+turn*(1-Math.exp(-dt*12));
+  }
+  return walk;
+}
 function animate(now) {
   requestAnimationFrame(animate);
   const dt=Math.min((now-lastFrame)/1000,.1);lastFrame=now;
   if (!renderer) return;
+  syncDesktopViewport?.();
+  const walk=updateRoam(dt);
   if (vrm && state) {
     vrm.humanoid.resetNormalizedPose();
     const bones=trackingBusy()?{leftUpperArm:[0,0,1.22],rightUpperArm:[0,0,-1.22]}:state.bones;
@@ -238,7 +320,20 @@ function animate(now) {
       const blend=smooth(dance.time/.35)*smooth((dance.duration-dance.time)/.35);
       for(const [name,bone] of targets){const rest=base.get(name);bone.node.quaternion.slerp(rest.q,1-blend);bone.node.position.lerpVectors(rest.p,bone.node.position,blend);}
     }
-    vrm.scene.position.y=characterBaseY+(!trackingBusy()&&!state.tracking?(state.root_y||0)*height:0);
+    let lift=!trackingBusy()&&!state.tracking?(state.root_y||0):0;
+    if(walk?.weight>0){
+      const pose=walkPose(walk.phase);
+      const axis=vrm.meta.metaVersion==='0'?-1:1;
+      for(const [name,bone] of targets){
+        const rotation=pose.bones[name];
+        if(rotation)walkRotation.setFromEuler(euler.set(axis*rotation[0],rotation[1],axis*rotation[2]));
+        else walkRotation.identity();
+        bone.node.quaternion.slerp(walkRotation,walk.weight);
+      }
+      if(hipsRest)targets.get('hips').node.position.lerp(hipsRest,walk.weight);
+      lift=THREE.MathUtils.lerp(lift,pose.lift,walk.weight);
+    }
+    vrm.scene.position.y=characterBaseY+lift*height;
     const tracking=capture?.phase==='active';
     const remote=!trackingBusy()&&state.tracking?.source!==trackingSource?state.tracking:null;
     const age=performance.now()-(capture?.resultAt||0);
@@ -255,20 +350,22 @@ function animate(now) {
     if(tracking&&!relayInFlight&&now-relayAt>80){relayAt=now;relayInFlight=true;relayPose(true,Object.fromEntries([...targets].map(([name,bone])=>[name,bone.node.quaternion.toArray()])),expressions);}
     vrm.update((state.paused&&!remote&&!tracking)||!connected?0:dt*state.speed);
   }
-  controls.update();renderer.render(scene,camera);
+  controls.update();
+  if(vrm)desktopHit?.sample(now,scene,camera,desktopShadow?.ground);
+  renderer.render(scene,camera);
 }
 async function start() {
   refreshEnabled();
   try {
     const response=await fetch('/api/config');if(!response.ok)throw new Error('无法连接 Python 服务');config=await response.json();
     createScene();requestAnimationFrame(animate);
-    if(!desktopMode)initShadowControls(toast);
+    if(!desktopMode){initShadowControls(toast);void initRoamSetting(toast);}
     await initCompanion(()=>config,toast);
     await initActionLibrary(()=>config,refreshEnabled);
     events=new EventSource('/api/events');
-    events.onopen=async()=>{try{const r=await fetch('/api/config');if(r.ok)config=await r.json();}catch{ /* EventSource handles retry. */ }};
-    events.onmessage=event=>{state=JSON.parse(event.data);connected=true;$('connection').textContent='已连接';$('connection').classList.remove('disconnected');refreshEnabled();updateStatus();};
-    events.onerror=()=>{connected=false;if(trackingBusy())capture.stop();$('connection').textContent='连接已断开';$('connection').classList.add('disconnected');$('action-status').textContent='等待 Python 服务重新连接';refreshEnabled();};
+    events.onopen=async()=>{try{const r=await fetch('/api/config');if(r.ok){const next=await r.json();if(next.token!==config.token)care?.resetSequence();config=next;}}catch{ /* EventSource handles retry. */ }};
+    events.onmessage=event=>{state=JSON.parse(event.data);connected=true;showConnection('已连接',false);refreshEnabled();updateStatus();};
+    events.onerror=()=>{connected=false;if(trackingBusy())capture.stop();showConnection('连接已断开',true);$('action-status').textContent='等待 Python 服务重新连接';refreshEnabled();};
     if(reducedMotion)await command({type:'settings',idle_motion:false,auto_blink:false});
     await switchCharacter(config.model,config.model_id);
     await initAssetLibrary(()=>config,()=>vrm,assetsChanged,refreshEnabled);
@@ -333,5 +430,5 @@ $('camera-toggle').addEventListener('click',async()=>{
 $('camera-calibrate').addEventListener('click',()=>{const fresh=capture.result&&performance.now()-capture.resultAt<600&&(capture.result.matrix||capture.result.world);toast(fresh&&poseRig.calibrate()?'已设为正面姿态。':'请先让头部与肩膀进入镜头。');});
 $('camera-mirror').addEventListener('change',()=>{poseRig?.resetCalibration();document.querySelector('.camera-image').classList.toggle('mirrored',$('camera-mirror').checked);});
 document.querySelector('.camera-image').classList.add('mirrored');
-window.addEventListener('beforeunload',()=>{events?.close();capture.dispose();});
+window.addEventListener('beforeunload',()=>{events?.close();capture.dispose();care?.dispose();});
 start();

@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from pet.controller import Controller
+from pet.care import Care
 from pet.presets import PresetStore
 from pet.desktop import DesktopHost
 from pet.actions import ActionStore
@@ -30,11 +31,11 @@ class PetServer(ThreadingHTTPServer):
 
     def __init__(self, address, data_dir=None, hosted=False):
         super().__init__(address, Handler)
-        self.controller = Controller()
         self.token = secrets.token_urlsafe(24)
         self.native_token = secrets.token_urlsafe(32)
         self.data_dir = Path(data_dir) if data_dir else ROOT / 'data'
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.controller = Controller(care=Care(self.data_dir / 'care.json'))
         self.assets = AssetStore(self.data_dir / 'assets')
         self.controller.set_fbx_actions(self.assets.snapshot()['motions'])
         self.actions = ActionStore(self.data_dir / 'actions.json')
@@ -156,7 +157,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
-        if path not in ('/api/command', '/api/presets', '/api/actions', '/api/desktop', '/api/music', '/api/audio', '/api/tracking', '/api/ai-reaction', '/api/library', '/api/library/upload'):
+        if path not in ('/api/command', '/api/care', '/api/presets', '/api/actions', '/api/desktop', '/api/music', '/api/audio', '/api/tracking', '/api/ai-reaction', '/api/library', '/api/library/upload'):
             self.reply(404, {"error": "接口不存在"})
             return
         expected_token = self.server.native_token if path in ('/api/audio', '/api/ai-reaction') else self.server.token
@@ -199,6 +200,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, document)
             elif path == '/api/ai-reaction':
                 self.reply(200, self.server.controller.ai_reaction(data))
+            elif path == '/api/care':
+                self.reply(200, self.server.controller.care_command(data))
             elif path == '/api/actions':
                 with self.server.actions.lock:
                     document = self.server.actions.update(data)

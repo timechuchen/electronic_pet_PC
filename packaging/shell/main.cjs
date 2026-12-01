@@ -1,7 +1,9 @@
 'use strict';
-const {app,BrowserWindow,ipcMain,Menu,Tray,nativeImage,session,desktopCapturer,dialog,systemPreferences,safeStorage}=require('electron');
+const {app,BrowserWindow,ipcMain,Menu,Tray,nativeImage,session,desktopCapturer,dialog,systemPreferences,safeStorage,screen}=require('electron');
 const {ChatService}=require('./chat-service.cjs');
 const {BoardBridge}=require('./board-bridge.cjs');
+const {DesktopRoam}=require('./desktop-roam.cjs');
+const {DesktopInteraction}=require('./desktop-interaction.cjs');
 const {spawn}=require('node:child_process');
 const fs=require('node:fs');const path=require('node:path');
 const testData=process.argv.find(x=>x.startsWith('--test-data='))?.slice(12);
@@ -11,8 +13,10 @@ const smoke=process.argv.includes('--smoke-test');
 const root=app.isPackaged?process.resourcesPath:path.resolve(__dirname,'..');
 const backend=path.join(root,'backend');
 let python,pet,settings,tray,audioWindow,audioHelper,baseURL,nativeToken,pollTimer,quitting=false,lastShow=-1,audioStarting=false;
-let dragOrigin=null,audioDesired=false,audioReady=false,serverLog,bridgeSession,serverExit=false;
+let audioDesired=false,audioReady=false,serverLog,bridgeSession,serverExit=false;
 let chatWindow,chatService,boardWindow,boardBridge;
+let roam, interaction, petMenuOpen=false;
+let petVisibilityRevision=0, petCareVisible=false;
 let boardConnection={connected:false,message:'正在查找开发板…'};
 const lock=app.requestSingleInstanceLock();
 if(!lock){app.quit();}else{
@@ -50,6 +54,31 @@ ipcMain.handle('pet-shadow-set',(event,changes)=>{
  if(!trusted(event,settings))throw new Error('此窗口不能修改阴影设置');
  return setShadowSettings(changes);
 });
+ipcMain.handle('pet-roam-settings',(event,enabled)=>{
+ if(!trusted(event,settings))throw new Error('请在设置窗口修改自由走动');
+ const pref=preferences();
+ if(enabled===undefined)return pref.desktopRoam===true;
+ if(typeof enabled!=='boolean')throw new Error('自由走动开关格式无效');
+ fs.writeFileSync(path.join(app.getPath('userData'),'window.json'),JSON.stringify({...pref,desktopRoam:enabled}));
+ roam.setEnabled(enabled);
+ return enabled;
+});
+ipcMain.on('pet-roam-idle',(event,status)=>{
+ if(trusted(event,pet)&&typeof status?.idle==='boolean'&&typeof status.canStart==='boolean'){
+  roam.setIdle(status.idle,status.canStart);
+ }
+});
+function careVisibility(){
+ const visible=!!pet&&!pet.isDestroyed()&&pet.isVisible()&&!pet.isMinimized();
+ if(visible!==petCareVisible){petCareVisible=visible;petVisibilityRevision++;}
+ return visible?petVisibilityRevision:null;
+}
+ipcMain.handle('pet-care-presence',event=>trusted(event,pet)?careVisibility():null);
+ipcMain.on('pet-hit-regions',(event,regions)=>{if(trusted(event,pet))interaction.setRegions(regions);});
+ipcMain.on('pet-hit-mask',(event,mask)=>{if(trusted(event,pet))interaction.setMask(mask);});
+ipcMain.on('pet-pointer-pressed',(event,pressed)=>{
+ if(trusted(event,pet)&&typeof pressed==='boolean')interaction.setPressed(pressed);
+});
 function windowOptions(extra={}){return{show:false,webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,backgroundThrottling:false,session:bridgeSession},...extra};}
 function secure(window){window.webContents.setWindowOpenHandler(()=>({action:'deny'}));window.webContents.on('will-navigate',(event,url)=>{if(!localURL(url))event.preventDefault();});}
 function openSettings(){
@@ -60,7 +89,20 @@ function openSettings(){
 }
 function openChat(){
  if(chatWindow&&!chatWindow.isDestroyed()){chatWindow.show();chatWindow.focus();return;}
- chatWindow=new BrowserWindow(windowOptions({width:440,height:720,minWidth:360,minHeight:520,title:'和兰洛聊聊',backgroundColor:'#f6f7f2'}));
+ const options={width:460,height:720,minWidth:360,minHeight:520,title:'和兰洛聊聊',backgroundColor:'#f5f2f9'};
+ if(pet&&!pet.isDestroyed()&&pet.isVisible()&&!pet.isMinimized()){
+  const bounds=pet.getBounds();
+  const area=screen.getDisplayMatching(bounds).workArea;
+  options.width=Math.max(options.minWidth,Math.min(options.width,area.width));
+  options.height=Math.max(options.minHeight,Math.min(options.height,area.height));
+  const left=bounds.x-12-options.width;
+  const right=bounds.x+bounds.width+12;
+  const maxX=area.x+area.width-options.width;
+  const maxY=area.y+area.height-options.height;
+  options.x=right<=maxX?right:left>=area.x?left:Math.max(area.x,Math.round((area.x+maxX)/2));
+  options.y=Math.max(area.y,Math.min(maxY,Math.round(bounds.y+(bounds.height-options.height)/2)));
+ }
+ chatWindow=new BrowserWindow(windowOptions(options));
  chatWindow.setMenuBarVisibility(false);secure(chatWindow);chatWindow.loadURL(baseURL+'/chat.html');
  chatWindow.once('ready-to-show',()=>chatWindow.show());chatWindow.on('closed',()=>{chatWindow=null;});
 }
@@ -97,7 +139,7 @@ function petMenu(){return Menu.buildFromTemplate([
  {label:'设置…',click:openSettings},{label:'显示桌宠',click:()=>{pet.show();pet.focus();}},
  {id:'desktop-shadow',label:'显示阴影',type:'checkbox',checked:shadowSettings().enabled,click:item=>setShadowSettings({enabled:item.checked})},
  {label:'始终置顶',type:'checkbox',checked:pet.isAlwaysOnTop(),click:item=>{pet.setAlwaysOnTop(item.checked);saveWindow();}},
- {label:'鼠标穿透（从此菜单恢复）',type:'checkbox',checked:!!pet.clickThrough,click:item=>{pet.clickThrough=item.checked;pet.setIgnoreMouseEvents(item.checked,{forward:true});}},
+ {label:'鼠标穿透（从此菜单恢复）',type:'checkbox',checked:!!pet.clickThrough,click:item=>interaction.setClickThrough(item.checked)},
  {type:'separator'},{label:'退出桌宠',click:()=>app.quit()},
 ]);}
 async function start(){
@@ -131,14 +173,54 @@ async function start(){
    try{const sources=await desktopCapturer.getSources({types:['screen'],thumbnailSize:{width:0,height:0}});if(!sources.length)throw new Error('没有可用的音频输出');callback({video:sources[0],audio:'loopback'});}catch(error){callback({});reportError(error.message);}
  });
  const pref=preferences();const bounds=pref.bounds||{width:360,height:470};
- pet=new BrowserWindow(windowOptions({...bounds,minWidth:220,minHeight:300,frame:false,transparent:true,backgroundColor:'#00000000',hasShadow:false,resizable:true,alwaysOnTop:pref.top!==false,skipTaskbar:true,title:'兰洛桌宠'}));
+ pet=new BrowserWindow(windowOptions({...bounds,minWidth:220,minHeight:300,frame:false,transparent:true,backgroundColor:'#00000000',hasShadow:false,resizable:false,alwaysOnTop:pref.top!==false,skipTaskbar:true,title:'兰洛桌宠'}));
+ interaction=new DesktopInteraction(pet,screen,saveWindow,()=>roam.restart());
+ roam=new DesktopRoam(pet,screen,()=>!!interaction.gesture||interaction.pressed||petMenuOpen,cursor=>interaction.hit(cursor));
+ roam.setEnabled(pref.desktopRoam===true);
+ const resetRoam=()=>roam.restart();
+ const resetPetInteraction=()=>{interaction.reset();roam.setIdle(false,false);};
+ let lastViewport;
+ const publishViewport=()=>{
+  if(pet.isDestroyed()||pet.webContents.isCrashed())return;
+  const bounds=pet.getContentBounds();
+  const work=screen.getDisplayMatching(bounds).workArea;
+  const fraction=(distance,size)=>Math.max(0,Math.min(1,distance/size));
+  const viewport={
+   left:fraction(work.x-bounds.x,bounds.width),
+   top:fraction(work.y-bounds.y,bounds.height),
+   right:fraction(work.x+work.width-bounds.x,bounds.width),
+   bottom:fraction(work.y+work.height-bounds.y,bounds.height)
+  };
+  const key=JSON.stringify(viewport);
+  if(lastViewport===key)return;
+  lastViewport=key;
+  pet.webContents.send('pet-viewport',viewport);
+ };
+ for(const event of ['show','hide','minimize','restore'])pet.on(event,()=>{
+  petVisibilityRevision++;careVisibility();interaction.refresh();resetRoam();
+ });
+ pet.on('blur',()=>{interaction.cancelGesture();interaction.refresh();});
+ pet.on('move',publishViewport);
+ pet.on('resize',()=>{publishViewport();resetRoam();});
+ for(const event of ['display-added','display-removed','display-metrics-changed'])screen.on(event,()=>{
+  publishViewport();interaction.refresh();resetRoam();
+ });
+ pet.webContents.on('did-start-navigation',({isMainFrame,isSameDocument})=>{
+  if(isMainFrame&&!isSameDocument)resetPetInteraction();
+ });
+ pet.webContents.on('render-process-gone',resetPetInteraction);
+ pet.webContents.on('did-finish-load',()=>{lastViewport=undefined;publishViewport();});
  pet.setVisibleOnAllWorkspaces(true,{visibleOnFullScreen:true});secure(pet);
- pet.webContents.on('context-menu',()=>petMenu().popup({window:pet}));
- pet.on('moved',saveWindow);pet.on('resized',saveWindow);pet.on('closed',()=>app.quit());
+ pet.webContents.on('context-menu',()=>{
+  petMenuOpen=true;interaction.setMenu(true);resetRoam();
+  petMenu().popup({window:pet,callback:()=>{petMenuOpen=false;interaction.setMenu(false);resetRoam();}});
+ });
+ pet.on('close',()=>{roam.setEnabled(false);saveWindow();});
+ pet.on('closed',()=>{interaction.dispose();app.quit();});
  await pet.loadURL(baseURL+'/?desktop=1');
  console.log('PET_WINDOW_READY');
- if(!pref.bounds){const {screen}=require('electron');const area=screen.getPrimaryDisplay().workArea;pet.setPosition(area.x+area.width-390,area.y+area.height-490);}
- pet.show();
+ if(!pref.bounds){const area=screen.getPrimaryDisplay().workArea;pet.setPosition(area.x+area.width-390,area.y+area.height-490);}
+ pet.show();resetRoam();
  const traySource=nativeImage.createFromPath(path.join(__dirname,'tray.png'));
  const trayImage=process.platform==='darwin'?traySource.resize({width:18,height:18,quality:'best'}):traySource;
  if(process.platform==='darwin'){
@@ -186,9 +268,10 @@ ipcMain.on('pet-action',(event,message)=>{
  case 'control':openSettings();break;
  case 'close':app.quit();break;
  case 'top':pet.setAlwaysOnTop(!pet.isAlwaysOnTop());saveWindow();break;
- case 'clickThrough':pet.clickThrough=!pet.clickThrough;pet.setIgnoreMouseEvents(pet.clickThrough,{forward:true});break;
- case 'dragStart':dragOrigin=pet.getPosition();break;
- case 'drag':if(dragOrigin&&Number.isFinite(message.dx)&&Number.isFinite(message.dy))pet.setPosition(Math.round(dragOrigin[0]+message.dx),Math.round(dragOrigin[1]+message.dy));break;
+ case 'clickThrough':interaction.setClickThrough(!pet.clickThrough);break;
+ case 'dragStart':interaction.startGesture('move');return;
+ case 'resizeStart':interaction.startGesture('resize');return;
+ case 'dragEnd':interaction.endGesture(message.commit===true);return;
  }
  if(tray&&!tray.isDestroyed())tray.setContextMenu(petMenu());
 });

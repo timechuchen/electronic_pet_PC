@@ -5,7 +5,7 @@ const output=path.join(root,'test-data',packaged?'actions-packaged':'actions-dev
 const data=fs.mkdtempSync(path.join(output,'profile-'));
 const executablePath=packaged?path.join(root,'build/Lanluo-darwin-arm64/Lanluo.app/Contents/MacOS/Lanluo'):path.join(root,'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron');
 const sandbox=process.env.LANLUO_TEST_NO_SANDBOX==='1'?['--no-sandbox']:[];
-const args=[...(packaged?[]:[path.join(root,'shell')]),...sandbox,`--test-data=${data}`];
+const args=[...(packaged?[]:[path.join(root,'shell')]),...sandbox,'--no-board',`--test-data=${data}`];
 async function open(){
  const app=await electron.launch({executablePath,args,timeout:30000});const pet=await app.firstWindow();await pet.waitForFunction(()=>window.petDiagnostics?.().ready&&window.petDiagnostics().connected);
  await pet.locator('[data-native="control"]').evaluate(el=>el.click());
@@ -24,6 +24,7 @@ async function saveDownload(app,page,selector,file){
  let app;const result={packaged};
  try{
  let session=await open();({app}=session);let {pet,settings}=session;
+ await settings.getByRole('tab',{name:'动作',exact:true}).click();
  await settings.locator('[data-action="jump"]').click();
  await pet.waitForFunction(()=>window.petDiagnostics().rootTarget>.13);
  await api(settings,'/api/command',{type:'pause'});
@@ -41,6 +42,7 @@ async function saveDownload(app,page,selector,file){
  assert.equal(loop.body.name,'jump');assert(loop.body.time<1.8);result.loop=true;
  await settings.locator('#reset').click();await api(settings,'/api/command',{type:'settings',speed:1,loop:false});
  await settings.locator('[data-action="jump"]').click();await pet.waitForFunction(()=>window.petDiagnostics().body?.name==='jump');await pet.waitForFunction(()=>!window.petDiagnostics().body&&window.petDiagnostics().rootY===0);result.landed=true;
+ await settings.getByRole('tab',{name:'导入',exact:true}).click();
  await settings.locator('#action-library summary').click();
  const templatePath=path.join(output,'downloaded-example.json');
  await saveDownload(app,settings,'#action-library-template',templatePath);
@@ -53,11 +55,12 @@ async function saveDownload(app,page,selector,file){
  await saveDownload(app,settings,'#action-library-export',exportPath);
  assert.equal(JSON.parse(fs.readFileSync(exportPath,'utf8')).actions[0].id,'custom_hop');result.libraryExported=true;
 
- await settings.locator('#reset').click();
  const malformed={name:'invalid.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({version:1,actions:[{id:'jump'}]}))};
  await settings.locator('#action-library-import').setInputFiles(malformed);await settings.waitForFunction(()=>document.querySelector('#action-library-status').classList.contains('error'));
  assert.equal((await api(settings,'/api/actions')).data.actions.length,1);result.rejectedImportPreservedLibrary=true;
  const denied=await settings.evaluate(async()=>{const r=await fetch('/api/actions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'delete',id:'custom_hop'})});return r.status;});assert.equal(denied,403);result.tokenRequired=true;
+ await settings.getByRole('tab',{name:'动作',exact:true}).click();
+ await settings.locator('#reset').click();
  await settings.locator('#preset-details summary').click();await settings.locator('#preset-idle').selectOption('jump');await settings.locator('#preset-save').click();
  await pet.waitForFunction(()=>window.petDiagnostics().body?.name==='jump'&&window.petDiagnostics().body?.source==='idle');result.idlePreset=true;
  const idleStart=await pet.evaluate(()=>window.petDiagnostics());assert(idleStart.body.time<.4);assert(idleStart.rootY<=.02);
@@ -66,10 +69,12 @@ async function saveDownload(app,page,selector,file){
  await pet.waitForFunction(()=>{const d=window.petDiagnostics();return d.body?.name==='jump'&&d.body?.source==='idle'&&d.body.time<.5&&d.rootY<=.03;});
  await pet.waitForFunction(()=>window.petDiagnostics().rootTarget>.13);result.idleJumpChaining=true;
  await settings.locator('#preset-idle').selectOption('breath');await settings.locator('#preset-save').click();
+ await settings.getByRole('tab',{name:'导入',exact:true}).click();
  await settings.locator('#action-library').scrollIntoViewIfNeeded();await settings.screenshot({path:path.join(output,'settings.png'),fullPage:true});
  await settings.setViewportSize({width:760,height:700});assert(await settings.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));result.narrowLayout=true;
  await app.close();app=null;
  session=await open();({app,pet,settings}=session);
+ await settings.getByRole('tab',{name:'导入',exact:true}).click();
  await settings.locator('#action-library summary').click();await settings.locator('[data-action="custom_hop"]').waitFor();result.persistedAfterRestart=true;
  settings.on('dialog',dialog=>dialog.accept());await settings.getByRole('button',{name:'移除动作“轻轻一跳”',exact:true}).click();
  await settings.waitForFunction(()=>!document.querySelector('[data-action="custom_hop"]'));assert.equal((await api(settings,'/api/actions')).data.actions.length,0);result.removed=true;

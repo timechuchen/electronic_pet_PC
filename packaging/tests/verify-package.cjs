@@ -3,12 +3,14 @@ const fs=require('node:fs');const path=require('node:path');
 (async()=>{
  const root=path.resolve(__dirname,'..');
  const sandbox=process.env.LANLUO_TEST_NO_SANDBOX==='1'?['--no-sandbox']:[];
- const application=await electron.launch({executablePath:path.join(root,'build/Lanluo-darwin-arm64/Lanluo.app/Contents/MacOS/Lanluo'),args:[...sandbox,`--test-data=${root}/test-data/integration`],timeout:30000});
+ const data=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'lanluo-package-'));
+ const application=await electron.launch({executablePath:path.join(root,'build/Lanluo-darwin-arm64/Lanluo.app/Contents/MacOS/Lanluo'),args:[...sandbox,'--no-board',`--test-data=${data}`],timeout:30000});
  try{
  const pet=await application.firstWindow();await pet.waitForFunction(()=>window.petDiagnostics?.().ready);
  await pet.locator('[data-native="control"]').evaluate(button=>button.click());
  let settings;for(let i=0;i<100;i++){settings=application.windows().find(p=>p!==pet);if(settings)break;await new Promise(r=>setTimeout(r,100));}if(!settings)throw new Error('Settings button did not open a window');
  await settings.waitForFunction(()=>window.petDiagnostics?.().ready);
+ await settings.getByRole('tab',{name:'动作',exact:true}).click();
  await settings.locator('[data-action="wave"]').click();await pet.waitForFunction(()=>window.petDiagnostics().body?.name==='wave');
  const wave=await pet.evaluate(()=>window.petDiagnostics().body.name);
  await settings.locator('[data-action="blink"]').click();await pet.waitForFunction(()=>window.petDiagnostics().face?.name==='blink');
@@ -23,5 +25,5 @@ const fs=require('node:fs');const path=require('node:path');
  const result={wave,blink,audio,cameraModelFiles:await pet.evaluate(async()=>{const paths=['/tracking/pose_landmarker_lite.task','/tracking/face_landmarker.task'];return Promise.all(paths.map(async p=>({path:p,status:(await fetch(p)).status})));})};
  if(result.cameraModelFiles.some(f=>f.status!==200))throw new Error('Camera models missing from package');
  fs.writeFileSync(path.join(root,'test-data/integration-result.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
- }finally{await application.close();}
+ }finally{await application.close();fs.rmSync(data,{recursive:true,force:true});}
 })().catch(error=>{console.error(error);process.exitCode=1;});

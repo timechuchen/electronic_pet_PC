@@ -6,13 +6,13 @@ const data=fs.mkdtempSync(path.join(output,'profile-'));
 const fixture=path.join(output,'test-vrm1.vrm');execFileSync('python3',[path.join(__dirname,'vrm-fixture.py'),fixture]);
 const errors=[],external=[];let app;
 async function open(){
- app=await electron.launch({executablePath:packaged?path.join(root,'build/Lanluo-darwin-arm64/Lanluo.app/Contents/MacOS/Lanluo'):path.join(root,'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'),args:[...(packaged?[]:[path.join(root,'shell')]),`--test-data=${data}`],timeout:30000});
+ app=await electron.launch({executablePath:packaged?path.join(root,'build/Lanluo-darwin-arm64/Lanluo.app/Contents/MacOS/Lanluo'):path.join(root,'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'),args:[...(packaged?[]:[path.join(root,'shell')]),'--no-board',`--test-data=${data}`],timeout:30000});
  const pet=await app.firstWindow();await pet.waitForFunction(()=>window.petDiagnostics?.().ready&&window.petDiagnostics().connected);
  await pet.locator('[data-native="control"]').evaluate(el=>el.click());
  let settings;for(let i=0;i<100;i++){settings=app.windows().find(p=>p!==pet);if(settings)break;await new Promise(r=>setTimeout(r,100));}
  assert(settings);for(const page of [settings,pet]){page.on('pageerror',error=>errors.push(error.message));page.on('request',req=>{if(/^https?:/.test(req.url())&&!req.url().startsWith('http://127.0.0.1:'))external.push(req.url());});}
  await settings.waitForFunction(()=>window.petDiagnostics?.().ready&&window.petDiagnostics().connected);
- await settings.locator('#asset-library summary').first().click();return {pet,settings};
+ await settings.getByRole('tab',{name:'导入',exact:true}).click();return {pet,settings};
 }
 async function api(page,route,body){return page.evaluate(async({route,body})=>{const cfg=await (await fetch('/api/config')).json();const r=await fetch(route,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-Pet-Token':cfg.token}:{},body:body?JSON.stringify(body):undefined});if(!r.ok)throw new Error(await r.text());return r.json();},{route,body});}
 async function idle(page){await page.waitForFunction(()=>document.querySelector('#asset-library').getAttribute('aria-busy')!=='true');}

@@ -27,7 +27,8 @@ async function open(){
     const body=JSON.parse(options.body);
     if(body.response_format.type==='json_object')return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:'                                 '}}]}));
     await new Promise(r=>setTimeout(r,500));
-    return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:'完成啦，终于可以松口气了！'}}]}));
+    const reply='完成啦，终于可以松口气了！'+'可以先把这份开心留一留，等你想说的时候，再慢慢告诉我过程里最难忘的那一刻。'.repeat(5);
+    return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:reply}}]}));
    }
    const delay=globalThis.chatTestMode==='slow'?800:100;
    await new Promise(r=>setTimeout(r,delay));
@@ -51,6 +52,20 @@ async function open(){
   await chat.locator('#message-input').fill('今天有点累');await chat.locator('#send-message').click();
   await chat.waitForSelector('.message.assistant');await pet.waitForFunction(()=>window.petDiagnostics().body?.source==='ai');
   assert.equal((await pet.evaluate(()=>window.petDiagnostics())).body.name,'nod');assert.match(await pet.locator('#ai-bubble').textContent(),/辛苦啦/);result.replyAndAction=true;
+  await pet.waitForFunction(() => {
+    const bubble=document.querySelector('#ai-bubble.message-positioned');
+    if(!bubble||bubble.hidden)return false;
+    const b=bubble.getBoundingClientRect(), t=document.querySelector('#desktop-bar').getBoundingClientRect();
+    return b.left>=0&&b.top>=0&&b.right<=innerWidth&&b.bottom<=innerHeight&&
+      (b.right<=t.left||b.left>=t.right||b.bottom<=t.top||b.top>=t.bottom);
+  });
+  const petWindow=await app.browserWindow(pet), chatWindow=await app.browserWindow(chat);
+  const bounds=await petWindow.evaluate(win=>win.getBounds()), chatBounds=await chatWindow.evaluate(win=>win.getBounds());
+  const work=await app.evaluate(({screen}, bounds)=>screen.getDisplayMatching(bounds).workArea,bounds);
+  assert(chatBounds.x>=work.x&&chatBounds.y>=work.y&&chatBounds.x+chatBounds.width<=work.x+work.width&&chatBounds.y+chatBounds.height<=work.y+work.height);
+  if(Math.max(bounds.x-work.x,work.x+work.width-bounds.x-bounds.width)>=chatBounds.width+12)
+    assert(chatBounds.x+chatBounds.width<=bounds.x||chatBounds.x>=bounds.x+bounds.width);
+  result.bubbleAndChatPlacement=true;
   await chat.screenshot({path:path.join(output,'conversation.png')});await pet.screenshot({path:path.join(output,'pet-reply.png')});
   await app.evaluate(()=>{globalThis.chatTestMode='blank-fallback';});
   await chat.locator('#message-input').fill('我终于完成了！');await chat.locator('#send-message').click();
@@ -58,6 +73,11 @@ async function open(){
   await chat.waitForFunction(()=>document.querySelectorAll('.message.assistant').length===2&&!document.querySelector('#send-message').disabled);
   assert.match(await chat.locator('.message.assistant').last().textContent(),/松口气/);
   assert.match(await pet.locator('#ai-bubble').textContent(),/松口气/);result.emptyJsonRecoversAsText=true;
+  assert(await pet.locator('#ai-bubble .pet-message-text').evaluate(el=>el.scrollHeight>el.clientHeight));
+  await pet.screenshot({path:path.join(output,'pet-long-reply.png')});
+  await pet.locator('#ai-bubble').click();
+  assert.equal(await chatWindow.evaluate(win=>win.isVisible()),true);
+  result.longMessagePreview=true;
   await app.evaluate(()=>{globalThis.chatTestMode='unauthorized';});
   await chat.locator('#message-input').fill('再聊一句');await chat.locator('#send-message').click();
   await chat.waitForFunction(()=>document.querySelector('#status').textContent.includes('Key 无效'));
@@ -78,7 +98,11 @@ async function open(){
    await chat.locator('.read-button').first().click();await pet.waitForFunction(()=>window.petDiagnostics().expressions.aa>.05);
    await chat.locator('#stop-speech').click();await pet.waitForFunction(()=>window.petDiagnostics().expressions.aa===0);result.speechLifecycle=true;
   }
-  await chat.setViewportSize({width:360,height:600});assert(await chat.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));result.narrowLayout=true;
+  await chat.setViewportSize({width:360,height:520});assert(await chat.evaluate(()=>{
+   const composer=document.querySelector('#chat-form').getBoundingClientRect();
+   const log=document.querySelector('#messages').getBoundingClientRect();
+   return document.documentElement.scrollWidth<=innerWidth&&composer.bottom<=innerHeight&&log.bottom<=composer.top&&log.height>100;
+  }));result.narrowLayout=true;
   await chat.screenshot({path:path.join(output,'narrow.png')});
   // Public local token must not authorize the private AI endpoint.
   const denied=await pet.evaluate(async()=>{const c=await(await fetch('/api/config')).json();return(await fetch('/api/ai-reaction',{method:'POST',headers:{'Content-Type':'application/json','X-Pet-Token':c.token},body:JSON.stringify({action:'jump',expression:'smile',revision:0})})).status;});

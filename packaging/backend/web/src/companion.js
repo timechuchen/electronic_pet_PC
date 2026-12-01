@@ -40,10 +40,32 @@ export function updateCompanion(state){
   if(music){$('music-toggle').setAttribute('aria-pressed',String(music.enabled));$('music-toggle').textContent=music.enabled?'停止音乐跟随':'开启音乐跟随';const label=music.active?`检测到音乐 · ${Math.round(music.score*100)}% · 正在${p.music_action==='dance'?'跳舞':p.music_action==='jump'?'跳跃':'跟随'}`:music.enabled&&music.status==='listening'?`正在听系统声音 · 音乐置信度 ${Math.round(music.score*100)}%`:music.message;if($('music-status').textContent!==label)$('music-status').textContent=label;}
 }
 export function initDesktop(){
-  const native=body=>window.lanluoDesktop ? window.lanluoDesktop.send(body) : window.webkit?.messageHandlers?.desktop?.postMessage(body);
+  const bridge=window.lanluoDesktop;
+  const native=body=>bridge ? bridge.send(body) : window.webkit?.messageHandlers?.desktop?.postMessage(body);
   document.querySelectorAll('[data-native]').forEach(button=>button.addEventListener('click',()=>native({type:button.dataset.native})));
-  const grip=$('desktop-drag');let start;
-  grip.addEventListener('pointerdown',event=>{start=[event.screenX,event.screenY];grip.setPointerCapture(event.pointerId);native({type:'dragStart'});});
-  grip.addEventListener('pointermove',event=>{if(start)native({type:'drag',dx:event.screenX-start[0],dy:event.screenY-start[1]});});
-  grip.addEventListener('pointerup',()=>{start=null;});grip.addEventListener('pointercancel',()=>{start=null;});
+  function gripDrag(grip,type){
+    let start;
+    grip.addEventListener('pointerdown',event=>{
+      if(event.button!==0||start)return;
+      grip.setPointerCapture(event.pointerId);
+      start={id:event.pointerId,x:event.screenX,y:event.screenY};
+      document.body.classList.add(type==='dragStart'?'desktop-moving':'desktop-resizing');
+      native({type});
+    });
+    if(!bridge?.reportHitRegions)grip.addEventListener('pointermove',event=>{
+      if(start?.id===event.pointerId)native({type:'drag',dx:event.screenX-start.x,dy:event.screenY-start.y});
+    });
+    function end(commit){
+      if(!start)return;
+      start=null;
+      document.body.classList.remove(type==='dragStart'?'desktop-moving':'desktop-resizing');
+      native({type:'dragEnd',commit});
+    }
+    for(const type of ['pointerup','pointercancel','lostpointercapture'])grip.addEventListener(type,event=>{
+      if(start?.id===event.pointerId)end(type==='pointerup');
+    });
+    window.addEventListener('blur',()=>end(false));
+  }
+  gripDrag($('desktop-drag'),'dragStart');
+  if(bridge?.reportHitRegions)gripDrag($('desktop-resize'),'resizeStart');
 }
